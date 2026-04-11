@@ -6,6 +6,8 @@ This project implements a **Buffer Pool Manager** that supports multiple page re
 
 * **LRU (Least Recently Used)**
 * **LRU-K (Generalized LRU using K-th recent access)**
+* **Clock (Second-Chance Algorithm)**
+* **2Q (Two-Queue Algorithm)**
 
 ---
 
@@ -133,10 +135,74 @@ policy.record_removal(page_id)
 
 ---
 
+## 🔹 Clock (Second-Chance Algorithm)
+
+* Maintains a **circular list (clock)** of pages
+* Each page has a **reference bit (0 or 1)**
+* A pointer called the **clock hand** scans pages
+
+### 🔁 How It Works
+
+* On access:
+
+  * Set the page’s reference bit to **1**
+* On eviction:
+
+  * Check the page under the clock hand:
+
+    * If reference bit = **0** → evict it
+    * If reference bit = **1** → set it to 0 and move forward
+  * Repeat until a victim is found
+
+### ✔ Characteristics
+
+* Approximation of LRU with lower overhead
+* Avoids frequent reordering of pages
+* Efficient for large buffers
+
+---
+
+## 🔹 2Q (Two-Queue Algorithm)
+
+* Uses **three queues**:
+
+  * **A1 (FIFO queue)** → recently accessed pages
+  * **Am (LRU queue)** → frequently accessed pages
+  * **A1out (ghost queue)** → tracks recently evicted pages
+
+### 🔁 How It Works
+
+* On first access:
+
+  * Page is inserted into **A1**
+* If accessed again while in A1:
+
+  * Promoted to **Am** (considered frequent)
+* If accessed from A1out (ghost queue):
+
+  * Brought directly into **Am**
+* Eviction:
+
+  * Prefer removing from **A1** (FIFO behavior)
+  * If A1 is empty, remove from **Am** (LRU behavior)
+* When A1 overflows:
+
+  * Oldest pages move to **A1out**
+* A1out has limited size and acts as history
+
+### ✔ Characteristics
+
+* Combines **FIFO + LRU advantages**
+* Filters out one-time accesses (noise)
+* Prevents cache pollution
+* Performs better than pure LRU in mixed workloads
+
+---
+
 # ⚙️ Key Features
 
 * ✅ Modular and extensible design
-* ✅ Easy to plug in new policies (e.g., LFU, Clock)
+* ✅ Easy to plug in new policies (e.g., LFU, Clock, 2Q)
 * ✅ Clear separation between data storage and decision logic
 * ✅ Supports comparative experimentation between policies
 
