@@ -1,0 +1,102 @@
+\documentclass[11pt]{article}
+
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{booktabs}
+
+\title{Concurrency Control and Recovery in High-Contention Environments}
+\author{Advanced Database Systems Assignment}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+High-contention workloads expose the limits of traditional concurrency control because many transactions compete for the same logical records, indexes, or counters. This report analyzes why lock-based protocols can degrade under contention, how multi-version concurrency control (MVCC) changes the read-write conflict pattern, and where MVCC introduces new costs in version storage, conflict validation, garbage collection, and recovery. The analysis connects these tradeoffs to course concepts including schedules, serializability, isolation levels, timestamp ordering, and recovery correctness.
+\end{abstract}
+
+\section{Contention as a Concurrency-Control Stress Test}
+
+Concurrency control is often presented as the problem of interleaving transactions while preserving correctness. In low-contention workloads, many techniques look similar because conflicts are rare. High-contention environments are different: many transactions repeatedly access the same hot items, such as account balances, inventory rows, leaderboard counters, or popular social-media objects. In this setting, the concurrency-control algorithm becomes a central performance and correctness decision rather than a background implementation detail.
+
+The course concept of a schedule is useful here. A serial schedule is easy to reason about but wastes parallelism. A concurrent schedule can improve throughput, but only if its conflicts are controlled. Under conflict serializability, operations that read and write the same item impose ordering constraints. High contention increases the density of these constraints, so the conflict graph becomes more likely to contain cycles or long dependency chains. The database system must either block, abort, validate, or reorder transactions to preserve the intended isolation guarantee.
+
+Two-phase locking (2PL) is a classic solution. Transactions acquire locks before accessing data and release them only after the growing phase ends. Strict 2PL also holds write locks until commit, which simplifies recovery because no other transaction can observe uncommitted data. However, the same property becomes expensive under contention. If one transaction holds an exclusive lock on a hot item, many other transactions may wait even if they only need to read an older stable value. Deadlocks, lock convoying, and long tail latency become practical problems, not just theoretical side effects.
+
+\section{Why Lock-Based Control Struggles}
+
+Locking directly represents conflicts: incompatible operations cannot proceed together. This makes correctness intuitive, but it also means the system often prevents work that could have been safe. A read-only transaction may be blocked behind a writer even though reading the previous committed version would not violate its own snapshot. Similarly, a long analytical query can hold shared locks that delay short update transactions. These interactions are especially harmful in mixed workloads where small transactions need predictable latency.
+
+The main weakness of lock-based control in high contention is that it converts logical conflicts into waiting. Waiting has several costs. First, blocked transactions keep resources such as worker threads, memory, and client connections occupied. Second, a slow transaction can create a convoy: many later transactions queue behind it, amplifying one delay into a system-wide latency spike. Third, deadlock detection or prevention adds overhead, and aborting a deadlocked transaction wastes completed work. Finally, strict locking can reduce CPU utilization because transactions that could have performed useful reads are forced to pause.
+
+This does not mean locking is obsolete. Strict 2PL provides strong guarantees and a clean recovery model. It avoids cascading aborts because dirty data is never exposed. In workloads dominated by short updates with true conflicts, blocking may be preferable to optimistic aborts. The critical point is that high contention changes the tradeoff: the database designer must decide whether conflicts should be handled by waiting, validation, version visibility, or aborts.
+
+\section{MVCC and Snapshot Visibility}
+
+Multi-version concurrency control changes the conflict model by keeping multiple committed versions of a data item. A transaction receives a logical start timestamp. When it reads a key, it chooses the newest version whose commit timestamp is less than or equal to its snapshot timestamp. Writers create new versions instead of overwriting old ones immediately. As a result, readers and writers do not necessarily block each other.
+
+This design directly connects to timestamp ordering from the course. The timestamp is not merely metadata; it defines the transaction's visible database state. A transaction reading from timestamp 10 behaves as if it is reading a committed snapshot of the database at logical time 10. This can provide repeatable-read or snapshot-isolation behavior: later commits do not change what the transaction sees. The benefit is clear under high contention because read-heavy transactions can continue even while updates occur.
+
+However, MVCC does not eliminate all conflicts. Two transactions that concurrently write the same item still need a correctness rule. A common approach is first-committer-wins: if another transaction commits a version of a written key after the current transaction's snapshot, the current transaction must abort. This prevents lost updates under snapshot isolation. The application component for this assignment demonstrates exactly this mechanism: staged writes remain private, reads use snapshot visibility, and commit validation rejects conflicting writes.
+
+\section{Tradeoffs and Anomalies}
+
+MVCC's strength is also its cost. Because old versions remain available for active snapshots, the system must store and eventually remove them. Garbage collection cannot delete a version that might still be visible to a running transaction. Long transactions therefore delay cleanup and can cause version chains to grow. This is a performance issue because reads may need to traverse more versions, and it is a storage issue because obsolete data remains on disk or in memory.
+
+Another cost is abort behavior. Under locking, a transaction may wait before doing conflicting work. Under optimistic MVCC validation, a transaction may do substantial work and then abort at commit time. In high-contention write-heavy workloads, this can waste CPU and reduce throughput. The choice between waiting and aborting depends on workload shape. For read-heavy contention, MVCC is often attractive. For write-heavy contention on the same small set of records, MVCC may repeatedly restart transactions unless the system adds backoff, queueing, or explicit locks.
+
+Snapshot isolation also differs from full serializability. It prevents many anomalies, including dirty reads and many lost updates, but it can allow write skew. In write skew, two transactions read overlapping data and write different records, jointly violating an invariant even though they do not write the same key. This matters because correctness cannot be judged only by individual row conflicts. Some applications require serializable isolation, predicate locking, serializable snapshot isolation, or explicit constraints to protect multi-row invariants.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lll@{}}
+\toprule
+Mechanism & Main Benefit & Main Risk Under Contention \\
+\midrule
+Strict 2PL & Strong isolation and simple recovery & Blocking, deadlocks, convoying \\
+MVCC & Readers avoid blocking writers & Version growth and commit aborts \\
+Optimistic validation & High throughput when conflicts are rare & Wasted work when conflicts are frequent \\
+Serializable MVCC & Stronger anomaly prevention & More validation overhead \\
+\bottomrule
+\end{tabular}
+\caption{Concurrency-control tradeoffs in high-contention workloads.}
+\end{table}
+
+\section{Recovery Implications}
+
+Recovery is closely tied to concurrency control because the system must preserve atomicity and durability after failures. In strict lock-based systems, recovery is simplified by preventing other transactions from reading uncommitted writes. If a transaction aborts or the system crashes before commit, its changes can be undone without cascading aborts.
+
+MVCC uses a different structure. New versions are normally installed with commit metadata, and visibility rules ensure that uncommitted versions are not visible to other transactions. The write-ahead log still matters: before a committed version is considered durable, the log record describing the change must be forced according to the database's recovery policy. Undo may be needed for uncommitted versions, while redo may be needed for committed versions that were not fully written to storage before a crash.
+
+The central correctness idea is that visibility must agree with recovery state. A version should become visible only if its transaction committed durably. If the system crashes, recovery must reconstruct a version chain whose visible versions correspond to committed transactions and whose uncommitted changes are removed or ignored. This links the course topics of atomicity, durability, commit records, and recoverable schedules to the MVCC implementation model.
+
+\section{Conclusion}
+
+High-contention environments reveal that concurrency control is a tradeoff among waiting, aborting, versioning, and validation. Strict locking remains valuable for strong correctness and predictable recovery, but it can block safe reads and create latency problems. MVCC improves concurrency by separating readers from writers through timestamped versions, making it especially effective for read-heavy workloads. Its costs are version storage, garbage collection, write conflict aborts, and possible snapshot anomalies. A well-designed database system must choose isolation and recovery mechanisms according to workload behavior and application correctness requirements rather than relying on a single heuristic.
+
+\begin{thebibliography}{9}
+
+\bibitem{bernstein}
+P. A. Bernstein, V. Hadzilacos, and N. Goodman.
+\textit{Concurrency Control and Recovery in Database Systems}.
+Addison-Wesley, 1987.
+
+\bibitem{gray}
+J. Gray and A. Reuter.
+\textit{Transaction Processing: Concepts and Techniques}.
+Morgan Kaufmann, 1993.
+
+\bibitem{berenson}
+H. Berenson, P. Bernstein, J. Gray, J. Melton, E. O'Neil, and P. O'Neil.
+``A Critique of ANSI SQL Isolation Levels.''
+\textit{Proceedings of SIGMOD}, 1995.
+
+\bibitem{postgres}
+PostgreSQL Global Development Group.
+``Chapter 13. Concurrency Control.''
+\textit{PostgreSQL Documentation}.
+
+\end{thebibliography}
+
+\end{document}

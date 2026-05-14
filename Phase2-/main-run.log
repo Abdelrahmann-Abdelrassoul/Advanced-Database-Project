@@ -1,0 +1,69 @@
+MVCC Transaction Simulator
+==========================
+
+Scenario 1: snapshot read during a concurrent write
+> begin T1
+T1 started at timestamp 0
+
+> begin T2
+T2 started at timestamp 0
+
+> T2 writes x = 20 but does not commit
+T2 staged x = 20
+
+> T1 reads x from its snapshot
+10
+
+Version chains:
+  x: 10@0(SYSTEM)
+Active transactions:
+  T1(start=0, writes={})
+  T2(start=0, writes={'x': '20'})
+
+Scenario 2: write-write conflict
+> begin T1
+T1 started at timestamp 0
+
+> begin T2
+T2 started at timestamp 0
+
+> T1 writes x = 20
+T1 staged x = 20
+
+> T2 writes x = 30
+T2 staged x = 30
+
+> commit T1
+T1 committed at timestamp 1
+
+> commit T2
+ERROR: T2 aborted: x was committed after its snapshot
+
+Version chains:
+  x: 10@0(SYSTEM) -> 20@1(T1)
+Active transactions:
+  <none>
+
+Scenario 3: repeatable read from a stable snapshot
+> begin T1
+T1 started at timestamp 0
+
+> T1 reads balance
+100
+
+> begin T2
+T2 started at timestamp 0
+
+> T2 writes balance = 150
+T2 staged balance = 150
+
+> commit T2
+T2 committed at timestamp 1
+
+> T1 reads balance again
+100
+
+Version chains:
+  balance: 100@0(SYSTEM) -> 150@1(T2)
+Active transactions:
+  T1(start=0, writes={})
